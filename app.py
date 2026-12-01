@@ -130,11 +130,13 @@ class VoiceChangerApp:
         self.device_var = tk.StringVar(value="cuda:0")
         self.f0_var = tk.StringVar(value="pm")
         self.pitch_var = tk.IntVar(value=12)
-        self.index_rate_var = tk.DoubleVar(value=0.50)
+        self.index_rate_var = tk.DoubleVar(value=0.25)
         self.threshold_var = tk.DoubleVar(value=0.002)
-        self.hop_var = tk.DoubleVar(value=0.30)
+        self.hop_var = tk.DoubleVar(value=0.40)
         self.passthrough_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar(value="Sẵn sàng — Chọn Mic + Model rồi bấm BẬT GIỌNG AI")
+        self.last_infer_ms = 0.0
+        self.current_hop_ms = 400.0
 
         self.input_map: dict[str, int] = {}
         self.output_map: dict[str, int] = {}
@@ -248,7 +250,7 @@ class VoiceChangerApp:
             tune_frame, from_=0.0, to=1.0, variable=self.index_rate_var, orient="horizontal",
             command=lambda _v: self._update_live_params()
         ).grid(row=1, column=1, sticky="ew", padx=12, pady=4)
-        self.idx_val = ttk.Label(tune_frame, text="0.50", width=7, anchor="e")
+        self.idx_val = ttk.Label(tune_frame, text="0.25", width=7, anchor="e")
         self.idx_val.grid(row=1, column=2, sticky="e")
 
         # Noise Gate
@@ -266,7 +268,7 @@ class VoiceChangerApp:
             tune_frame, from_=0.20, to=0.80, variable=self.hop_var, orient="horizontal",
             command=lambda _v: self.hop_val.config(text=f"{self.hop_var.get():.2f}s")
         ).grid(row=3, column=1, sticky="ew", padx=12, pady=4)
-        self.hop_val = ttk.Label(tune_frame, text="0.30s", width=7, anchor="e")
+        self.hop_val = ttk.Label(tune_frame, text="0.40s", width=7, anchor="e")
         self.hop_val.grid(row=3, column=2, sticky="e")
 
         ttk.Checkbutton(
@@ -370,6 +372,11 @@ class VoiceChangerApp:
         self._drain_logs()
         level = min(100.0, self.current_rms * 800.0) if self.running else 0.0
         self.meter["value"] = level
+        if self.running and self.last_infer_ms > 0:
+            state = "Mượt" if self.last_infer_ms < self.current_hop_ms else "Hơi nghẽn"
+            self.status_var.set(
+                f"ĐANG BẬT — Xử lý: {self.last_infer_ms:.0f} ms / Chunk: {self.current_hop_ms:.0f} ms ({state})"
+            )
         self.root.after(50, self._poll_meter)
 
     def _toggle_stream(self) -> None:
@@ -426,7 +433,9 @@ class VoiceChangerApp:
                     self.loaded_model_key = model_key
 
                 hop_samples = max(BLOCK_SIZE, int(STREAM_SR * self.hop_var.get()))
-                context_samples = int(STREAM_SR * 0.55)
+                self.current_hop_ms = (hop_samples / STREAM_SR) * 1000.0
+                self.last_infer_ms = 0.0
+                context_samples = int(STREAM_SR * 0.60)
                 crossfade_samples = min(hop_samples // 3, int(STREAM_SR * 0.06))
 
                 # Warm up GPU
@@ -486,7 +495,10 @@ class VoiceChangerApp:
                                 self.engine.index_rate = round(self.index_rate_var.get(), 2)
                                 self.engine.f0_method = self.f0_var.get()
 
+                                import time as _time
+                                _t0 = _time.perf_counter()
                                 converted = self.engine.convert_chunk(window)
+                                self.last_infer_ms = (_time.perf_counter() - _t0) * 1000.0
                                 out_hop, prev_tail = sola_crossfade(
                                     prev_tail, converted, hop_samples, crossfade_samples
                                 )

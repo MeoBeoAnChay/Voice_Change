@@ -62,7 +62,7 @@ DEFAULT_MIC_ID = 31      # Microphone Array (Realtek(R) Audio) - WASAPI
 DEFAULT_CABLE_ID = 24    # CABLE Input (VB-Audio Virtual Cable) - WASAPI
 STREAM_SR = 48000
 HUBERT_SR = 16000
-BLOCK_SIZE = 1024
+BLOCK_SIZE = 2048
 
 
 def find_matching_index(pth_path: str) -> str:
@@ -220,6 +220,7 @@ class RealtimeRVC:
         # Avoid per-chunk CUDA allocator stalls caused by pipeline.py calling empty_cache()
         if hasattr(rvc_pipeline_mod, "torch") and torch.cuda.is_available():
             rvc_pipeline_mod.torch.cuda.empty_cache = lambda: None
+            torch.backends.cudnn.benchmark = True
 
         self.index_path = index_path
         self.pitch = pitch
@@ -412,8 +413,8 @@ def main() -> None:
     parser.add_argument("--index-rate", type=float, default=0.5)
     parser.add_argument("--mic", type=int, default=DEFAULT_MIC_ID)
     parser.add_argument("--cable", type=int, default=DEFAULT_CABLE_ID)
-    parser.add_argument("--hop-sec", type=float, default=0.30, help="Do dai moi doan xu ly (giay)")
-    parser.add_argument("--context-sec", type=float, default=0.55, help="Ngu canh qua khu giu lai (giay)")
+    parser.add_argument("--hop-sec", type=float, default=0.40, help="Do dai moi doan xu ly (giay)")
+    parser.add_argument("--context-sec", type=float, default=0.60, help="Ngu canh qua khu giu lai (giay)")
     parser.add_argument("--crossfade-sec", type=float, default=0.06, help="Do dai crossfade (giay)")
     parser.add_argument("--threshold", type=float, default=0.002, help="Nguong noise gate (RMS)")
     args = parser.parse_args()

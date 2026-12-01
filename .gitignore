@@ -1,0 +1,16 @@
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.lnk
+
+# Large model weights & voice checkpoints (keep folders, ignore heavy binaries)
+weights/*.pt
+weights/*.onnx
+models/*.pth
+models/*.index
+models/**/*.pth
+models/**/*.index
+!weights/.gitkeep
+!models/.gitkeep

@@ -275,8 +275,8 @@ def run_realtime(args: argparse.Namespace) -> None:
                 continue
 
             pending = np.concatenate([pending, block])
-            if len(pending) > hop_samples * 2:
-                pending = pending[-hop_samples:]
+            if len(pending) > hop_samples * 4:
+                pending = pending[-hop_samples * 2 :]
             while len(pending) >= hop_samples:
                 new_hop = pending[:hop_samples]
                 pending = pending[hop_samples:]
@@ -302,7 +302,7 @@ def run_realtime(args: argparse.Namespace) -> None:
 
                 with out_lock:
                     out_buffer = np.concatenate([out_buffer, out_hop])
-                    max_buf = int(hop_samples * 1.5)
+                    max_buf = hop_samples * 4
                     if len(out_buffer) > max_buf:
                         out_buffer = out_buffer[-max_buf:]
 
@@ -366,7 +366,7 @@ def main() -> None:
     parser.add_argument("--index-rate", type=float, default=0.5)
     parser.add_argument("--mic", type=int, default=DEFAULT_MIC_ID)
     parser.add_argument("--cable", type=int, default=DEFAULT_CABLE_ID)
-    parser.add_argument("--hop-sec", type=float, default=0.25, help="Do dai moi doan xu ly (giay)")
+    parser.add_argument("--hop-sec", type=float, default=0.30, help="Do dai moi doan xu ly (giay)")
     parser.add_argument("--context-sec", type=float, default=0.55, help="Ngu canh qua khu giu lai (giay)")
     parser.add_argument("--crossfade-sec", type=float, default=0.06, help="Do dai crossfade (giay)")
     parser.add_argument("--threshold", type=float, default=0.002, help="Nguong noise gate (RMS)")

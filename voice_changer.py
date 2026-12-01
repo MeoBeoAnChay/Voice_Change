@@ -8,10 +8,22 @@ import time
 import faiss
 import numpy as np
 import sounddevice as sd
+import torch
 from scipy.signal import resample_poly
 
 from rvc_python.infer import RVCInference
+from rvc_python.modules.vc import pipeline as rvc_pipeline_mod
 from rvc_python.modules.vc.utils import load_hubert
+
+
+def chunk_peak_rms(audio: np.ndarray, frame_len: int = 2400) -> float:
+    """Return max RMS across 50ms sub-frames so short/soft syllables are not missed."""
+    n = len(audio)
+    if n <= frame_len:
+        return float(np.sqrt(np.mean(audio ** 2)))
+    trim = (n // frame_len) * frame_len
+    frames = audio[:trim].reshape(-1, frame_len)
+    return float(np.sqrt(np.mean(frames ** 2, axis=1)).max())
 
 
 class _CachedFaissIndex:
@@ -159,6 +171,10 @@ class RealtimeRVC:
         if self.vc.hubert_model is None:
             self.vc.hubert_model = load_hubert(self.vc.config, self.vc.lib_dir)
 
+        # Avoid per-chunk CUDA allocator stalls caused by pipeline.py calling empty_cache()
+        if hasattr(rvc_pipeline_mod, "torch") and torch.cuda.is_available():
+            rvc_pipeline_mod.torch.cuda.empty_cache = lambda: None
+
         self.index_path = index_path
         self.pitch = pitch
         self.f0_method = f0_method
@@ -243,6 +259,8 @@ def run_realtime(args: argparse.Namespace) -> None:
     out_buffer = np.zeros(0, dtype=np.float32)
     out_lock = threading.Lock()
     stop_event = threading.Event()
+    prebuffer_samples = hop_samples // 2
+    need_prebuffer = True
 
     def worker() -> None:
         nonlocal out_buffer
@@ -265,9 +283,9 @@ def run_realtime(args: argparse.Namespace) -> None:
                 window = np.concatenate([input_context, new_hop])
                 input_context = window[-context_samples:].copy()
 
-                rms = float(np.sqrt(np.mean(new_hop ** 2)))
+                rms = chunk_peak_rms(new_hop)
                 if rms >= args.threshold:
-                    hangover = 2
+                    hangover = 3
                 elif hangover > 0:
                     hangover -= 1
 
@@ -288,7 +306,7 @@ def run_realtime(args: argparse.Namespace) -> None:
                         out_buffer = out_buffer[-max_buf:]
 
     def audio_callback(indata, outdata, frames, time_info, status):
-        nonlocal out_buffer
+        nonlocal out_buffer, need_prebuffer
         if status:
             print("Canh bao:", status)
         mono_in = indata[:, 0].copy()
@@ -298,14 +316,16 @@ def run_realtime(args: argparse.Namespace) -> None:
             pass
 
         with out_lock:
-            if len(out_buffer) >= frames:
+            if need_prebuffer:
+                if len(out_buffer) >= prebuffer_samples:
+                    need_prebuffer = False
+            if not need_prebuffer and len(out_buffer) >= frames:
                 mono_out = out_buffer[:frames]
                 out_buffer = out_buffer[frames:]
             else:
+                if len(out_buffer) == 0:
+                    need_prebuffer = True
                 mono_out = np.zeros(frames, dtype=np.float32)
-                if len(out_buffer) > 0:
-                    mono_out[: len(out_buffer)] = out_buffer
-                    out_buffer = np.zeros(0, dtype=np.float32)
 
         outdata[:, 0] = mono_out
         outdata[:, 1] = mono_out

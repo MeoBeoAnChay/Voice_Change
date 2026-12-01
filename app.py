@@ -13,6 +13,7 @@ from voice_changer import (
     BLOCK_SIZE,
     STREAM_SR,
     RealtimeRVC,
+    chunk_peak_rms,
     find_matching_index,
     sola_crossfade,
 )
@@ -437,6 +438,9 @@ class VoiceChangerApp:
                 with self.out_lock:
                     self.out_buffer = np.zeros(0, dtype=np.float32)
 
+                prebuffer_samples = hop_samples // 2
+                need_prebuffer = True
+
                 in_info = sd.query_devices(mic_id)
                 out_info = sd.query_devices(out_id)
                 in_ch = min(2, int(in_info["max_input_channels"]))
@@ -462,11 +466,11 @@ class VoiceChangerApp:
                             window = np.concatenate([input_context, new_hop])
                             input_context = window[-context_samples:].copy()
 
-                            rms = float(np.sqrt(np.mean(new_hop ** 2)))
+                            rms = chunk_peak_rms(new_hop)
                             self.current_rms = rms
 
                             if rms >= self.threshold_var.get():
-                                hangover = 2
+                                hangover = 3
                             elif hangover > 0:
                                 hangover -= 1
 
@@ -538,17 +542,19 @@ class VoiceChangerApp:
                     o_ch = min(2, int(sd.query_devices(out_id)["max_output_channels"]))
 
                     def _out_cb(outdata, frames, time_info, status) -> None:
+                        nonlocal need_prebuffer
                         if status:
                             self._log(f"Out warning: {status}")
                         with self.out_lock:
-                            if len(self.out_buffer) >= frames:
+                            if need_prebuffer and len(self.out_buffer) >= prebuffer_samples:
+                                need_prebuffer = False
+                            if not need_prebuffer and len(self.out_buffer) >= frames:
                                 mono_out = self.out_buffer[:frames]
                                 self.out_buffer = self.out_buffer[frames:]
                             else:
+                                if len(self.out_buffer) == 0:
+                                    need_prebuffer = True
                                 mono_out = np.zeros(frames, dtype=np.float32)
-                                if len(self.out_buffer) > 0:
-                                    mono_out[: len(self.out_buffer)] = self.out_buffer
-                                    self.out_buffer = np.zeros(0, dtype=np.float32)
                         for ch in range(o_ch):
                             outdata[:, ch] = mono_out
 

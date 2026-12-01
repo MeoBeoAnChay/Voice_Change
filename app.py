@@ -13,6 +13,7 @@ from voice_changer import (
     BLOCK_SIZE,
     STREAM_SR,
     RealtimeRVC,
+    sola_crossfade,
 )
 
 APP_TITLE = "AI voice change - Mạnh đẹp trai bố đời quá"
@@ -136,7 +137,7 @@ class VoiceChangerApp:
         self.pitch_var = tk.IntVar(value=12)
         self.index_rate_var = tk.DoubleVar(value=0.50)
         self.threshold_var = tk.DoubleVar(value=0.002)
-        self.hop_var = tk.DoubleVar(value=0.30)
+        self.hop_var = tk.DoubleVar(value=0.40)
         self.passthrough_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar(value="Sẵn sàng — Chọn Mic + Model rồi bấm BẬT GIỌNG AI")
 
@@ -270,7 +271,7 @@ class VoiceChangerApp:
             tune_frame, from_=0.20, to=0.80, variable=self.hop_var, orient="horizontal",
             command=lambda _v: self.hop_val.config(text=f"{self.hop_var.get():.2f}s")
         ).grid(row=3, column=1, sticky="ew", padx=12, pady=4)
-        self.hop_val = ttk.Label(tune_frame, text="0.30s", width=7, anchor="e")
+        self.hop_val = ttk.Label(tune_frame, text="0.40s", width=7, anchor="e")
         self.hop_val.grid(row=3, column=2, sticky="e")
 
         ttk.Checkbutton(
@@ -430,8 +431,8 @@ class VoiceChangerApp:
                     self.loaded_model_key = model_key
 
                 hop_samples = max(BLOCK_SIZE, int(STREAM_SR * self.hop_var.get()))
-                context_samples = int(STREAM_SR * 0.60)
-                crossfade_samples = min(hop_samples // 2, int(STREAM_SR * 0.06))
+                context_samples = int(STREAM_SR * 0.80)
+                crossfade_samples = min(hop_samples // 3, int(STREAM_SR * 0.06))
 
                 # Warm up GPU
                 _ = self.engine.convert_chunk(np.zeros(context_samples + hop_samples, dtype=np.float32))
@@ -451,6 +452,7 @@ class VoiceChangerApp:
                     input_context = np.zeros(context_samples, dtype=np.float32)
                     pending = np.zeros(0, dtype=np.float32)
                     prev_tail = np.zeros(crossfade_samples, dtype=np.float32)
+                    hangover = 0
 
                     while not self.stop_event.is_set():
                         try:
@@ -469,10 +471,18 @@ class VoiceChangerApp:
                             rms = float(np.sqrt(np.mean(new_hop ** 2)))
                             self.current_rms = rms
 
+                            if rms >= self.threshold_var.get():
+                                hangover = 2
+                            elif hangover > 0:
+                                hangover -= 1
+
                             if self.passthrough_var.get():
                                 out_hop = new_hop
-                            elif rms < self.threshold_var.get():
+                            elif hangover == 0:
                                 out_hop = np.zeros(hop_samples, dtype=np.float32)
+                                if crossfade_samples > 0 and np.max(np.abs(prev_tail)) > 1e-6:
+                                    fade_out = np.cos(np.linspace(0.0, np.pi * 0.5, crossfade_samples, dtype=np.float32)) ** 2
+                                    out_hop[:crossfade_samples] = prev_tail * fade_out
                                 prev_tail = np.zeros(crossfade_samples, dtype=np.float32)
                             else:
                                 assert self.engine is not None
@@ -481,24 +491,13 @@ class VoiceChangerApp:
                                 self.engine.f0_method = self.f0_var.get()
 
                                 converted = self.engine.convert_chunk(window)
-                                tail_needed = hop_samples + crossfade_samples
-                                if len(converted) < tail_needed:
-                                    converted = np.pad(converted, (tail_needed - len(converted), 0))
-                                segment = converted[-tail_needed:].copy()
-
-                                if crossfade_samples > 0:
-                                    fade_in = np.linspace(0.0, 1.0, crossfade_samples, dtype=np.float32)
-                                    fade_out = 1.0 - fade_in
-                                    segment[crossfade_samples : 2 * crossfade_samples] = (
-                                        prev_tail * fade_out
-                                        + segment[crossfade_samples : 2 * crossfade_samples] * fade_in
-                                    )
-                                    prev_tail = segment[-crossfade_samples:].copy()
-                                out_hop = segment[crossfade_samples : crossfade_samples + hop_samples]
+                                out_hop, prev_tail = sola_crossfade(
+                                    prev_tail, converted, hop_samples, crossfade_samples
+                                )
 
                             with self.out_lock:
                                 self.out_buffer = np.concatenate([self.out_buffer, out_hop])
-                                max_buf = hop_samples * 2
+                                max_buf = hop_samples * 3
                                 if len(self.out_buffer) > max_buf:
                                     self.out_buffer = self.out_buffer[-max_buf:]
 

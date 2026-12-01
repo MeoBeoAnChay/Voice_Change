@@ -1,12 +1,13 @@
 import argparse
 import glob
+import math
 import os
 import queue
 import threading
 import time
-import librosa
 import numpy as np
 import sounddevice as sd
+from scipy.signal import resample_poly
 
 from rvc_python.infer import RVCInference
 from rvc_python.modules.vc.utils import load_hubert
@@ -37,8 +38,58 @@ def find_voice_model(models_dir: str, model_arg: str | None) -> tuple[str | None
     return pth_path, idx_files[0] if idx_files else ""
 
 
+def sola_crossfade(
+    prev_tail: np.ndarray,
+    converted: np.ndarray,
+    hop_samples: int,
+    crossfade_samples: int,
+    search_samples: int = 480,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Phase-aligned SOLA overlap-add with cosine-squared window to eliminate boundary clicks."""
+    tail_needed = hop_samples + crossfade_samples + search_samples
+    if len(converted) < tail_needed:
+        converted = np.pad(converted, (tail_needed - len(converted), 0))
+
+    if crossfade_samples <= 0 or np.max(np.abs(prev_tail)) < 1e-6:
+        out_hop = converted[-hop_samples:].copy()
+        new_tail = converted[-crossfade_samples:].copy() if crossfade_samples > 0 else np.zeros(0, dtype=np.float32)
+        return out_hop, new_tail
+
+    # Search around the nominal start of the new hop for best phase alignment with prev_tail
+    nominal_start = len(converted) - hop_samples
+    lo = max(0, nominal_start - search_samples)
+    hi = min(len(converted) - hop_samples, nominal_start + search_samples)
+
+    best_offset = nominal_start
+    best_corr = -1e18
+    tail_norm = float(np.linalg.norm(prev_tail)) + 1e-8
+
+    if hi > lo:
+        for idx in range(lo, hi + 1, 4):
+            cand = converted[idx : idx + crossfade_samples]
+            if len(cand) < crossfade_samples:
+                break
+            corr = float(np.dot(prev_tail, cand)) / (tail_norm * (float(np.linalg.norm(cand)) + 1e-8))
+            if corr > best_corr:
+                best_corr = corr
+                best_offset = idx
+
+    segment = converted[best_offset : best_offset + hop_samples].copy()
+    if len(segment) < hop_samples:
+        segment = np.pad(segment, (0, hop_samples - len(segment)))
+
+    # Equal-power cosine-squared crossfade
+    t = np.linspace(0.0, np.pi * 0.5, crossfade_samples, dtype=np.float32)
+    fade_in = np.sin(t) ** 2
+    fade_out = np.cos(t) ** 2
+    segment[:crossfade_samples] = prev_tail * fade_out + segment[:crossfade_samples] * fade_in
+
+    new_tail = segment[-crossfade_samples:].copy()
+    return segment, new_tail
+
+
 class RealtimeRVC:
-    """Real-time RVC voice conversion engine using in-memory pipeline."""
+    """Real-time RVC voice conversion engine using in-memory pipeline and fast polyphase resampling."""
 
     def __init__(
         self,
@@ -48,7 +99,7 @@ class RealtimeRVC:
         pitch: int = 12,
         f0_method: str = "rmvpe",
         index_rate: float = 0.5,
-        rms_mix_rate: float = 0.25,
+        rms_mix_rate: float = 0.20,
         protect: float = 0.33,
         version: str = "v2",
     ):
@@ -65,19 +116,26 @@ class RealtimeRVC:
         self.rms_mix_rate = rms_mix_rate
         self.protect = protect
 
+        tgt_sr = int(self.vc.tgt_sr)
+        g = math.gcd(STREAM_SR, tgt_sr)
+        self._up = STREAM_SR // g
+        self._down = tgt_sr // g
+
     def convert_chunk(self, mono_48k: np.ndarray) -> np.ndarray:
         """Convert a 48kHz mono float32 chunk to 48kHz mono float32 converted audio."""
-        audio_16k = librosa.resample(mono_48k, orig_sr=STREAM_SR, target_sr=HUBERT_SR)
-        audio_max = np.abs(audio_16k).max() / 0.95
+        # Fast 48kHz -> 16kHz (exact 1/3 ratio)
+        audio_16k = resample_poly(mono_48k, 1, 3).astype(np.float32)
+        audio_max = float(np.abs(audio_16k).max()) / 0.95
         if audio_max > 1.0:
             audio_16k = audio_16k / audio_max
 
         times = [0, 0, 0]
+        # Pass resample_sr=0 so pipeline.py skips slow librosa.resample
         audio_int16 = self.vc.pipeline.pipeline(
             self.vc.hubert_model,
             self.vc.net_g,
             0,
-            audio_16k.astype(np.float32),
+            audio_16k,
             "",
             times,
             self.pitch,
@@ -87,13 +145,16 @@ class RealtimeRVC:
             self.vc.if_f0,
             3,
             self.vc.tgt_sr,
-            STREAM_SR,
+            0,
             self.rms_mix_rate,
             self.vc.version,
             self.protect,
             "",
         )
-        return audio_int16.astype(np.float32) / 32768.0
+        out = audio_int16.astype(np.float32) / 32768.0
+        if self._up != self._down:
+            out = resample_poly(out, self._up, self._down).astype(np.float32)
+        return np.clip(out, -0.95, 0.95)
 
 
 def run_realtime(args: argparse.Namespace) -> None:
@@ -122,10 +183,10 @@ def run_realtime(args: argparse.Namespace) -> None:
 
     hop_samples = max(BLOCK_SIZE, int(STREAM_SR * args.hop_sec))
     context_samples = int(STREAM_SR * args.context_sec)
-    crossfade_samples = min(hop_samples // 2, int(STREAM_SR * args.crossfade_sec))
+    crossfade_samples = min(hop_samples // 3, int(STREAM_SR * args.crossfade_sec))
     window_samples = context_samples + hop_samples
 
-    # Warm up GPU once so the first spoken word has no JIT/cuDNN startup lag
+    # Warm up GPU once so the first spoken word has no startup lag
     _ = engine.convert_chunk(np.zeros(window_samples, dtype=np.float32))
 
     in_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=32)
@@ -138,6 +199,7 @@ def run_realtime(args: argparse.Namespace) -> None:
         input_context = np.zeros(context_samples, dtype=np.float32)
         pending = np.zeros(0, dtype=np.float32)
         prev_tail = np.zeros(crossfade_samples, dtype=np.float32)
+        hangover = 0
 
         while not stop_event.is_set():
             try:
@@ -154,30 +216,24 @@ def run_realtime(args: argparse.Namespace) -> None:
                 input_context = window[-context_samples:].copy()
 
                 rms = float(np.sqrt(np.mean(new_hop ** 2)))
-                if rms < args.threshold:
+                if rms >= args.threshold:
+                    hangover = 2
+                elif hangover > 0:
+                    hangover -= 1
+
+                if hangover == 0:
                     out_hop = np.zeros(hop_samples, dtype=np.float32)
+                    if crossfade_samples > 0 and np.max(np.abs(prev_tail)) > 1e-6:
+                        fade_out = np.cos(np.linspace(0.0, np.pi * 0.5, crossfade_samples, dtype=np.float32)) ** 2
+                        out_hop[:crossfade_samples] = prev_tail * fade_out
                     prev_tail = np.zeros(crossfade_samples, dtype=np.float32)
                 else:
                     converted = engine.convert_chunk(window)
-                    # Extract the newly converted hop from the end of the window
-                    tail_needed = hop_samples + crossfade_samples
-                    if len(converted) < tail_needed:
-                        converted = np.pad(converted, (tail_needed - len(converted), 0))
-                    segment = converted[-tail_needed:].copy()
-
-                    if crossfade_samples > 0:
-                        fade_in = np.linspace(0.0, 1.0, crossfade_samples, dtype=np.float32)
-                        fade_out = 1.0 - fade_in
-                        segment[crossfade_samples : 2 * crossfade_samples] = (
-                            prev_tail * fade_out
-                            + segment[crossfade_samples : 2 * crossfade_samples] * fade_in
-                        )
-                        prev_tail = segment[-crossfade_samples:].copy()
-                    out_hop = segment[crossfade_samples : crossfade_samples + hop_samples]
+                    out_hop, prev_tail = sola_crossfade(prev_tail, converted, hop_samples, crossfade_samples)
 
                 with out_lock:
                     out_buffer = np.concatenate([out_buffer, out_hop])
-                    max_buf = hop_samples * 2
+                    max_buf = hop_samples * 3
                     if len(out_buffer) > max_buf:
                         out_buffer = out_buffer[-max_buf:]
 
@@ -241,10 +297,10 @@ def main() -> None:
     parser.add_argument("--index-rate", type=float, default=0.5)
     parser.add_argument("--mic", type=int, default=DEFAULT_MIC_ID)
     parser.add_argument("--cable", type=int, default=DEFAULT_CABLE_ID)
-    parser.add_argument("--hop-sec", type=float, default=0.3, help="Do dai moi doan xu ly (giay)")
-    parser.add_argument("--context-sec", type=float, default=0.6, help="Ngu canh qua khu giu lai (giay)")
+    parser.add_argument("--hop-sec", type=float, default=0.40, help="Do dai moi doan xu ly (giay)")
+    parser.add_argument("--context-sec", type=float, default=0.80, help="Ngu canh qua khu giu lai (giay)")
     parser.add_argument("--crossfade-sec", type=float, default=0.06, help="Do dai crossfade (giay)")
-    parser.add_argument("--threshold", type=float, default=0.005, help="Nguong noise gate (RMS)")
+    parser.add_argument("--threshold", type=float, default=0.002, help="Nguong noise gate (RMS)")
     args = parser.parse_args()
     run_realtime(args)
 

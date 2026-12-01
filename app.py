@@ -132,7 +132,7 @@ class VoiceChangerApp:
         self.pitch_var = tk.IntVar(value=12)
         self.index_rate_var = tk.DoubleVar(value=0.50)
         self.threshold_var = tk.DoubleVar(value=0.002)
-        self.hop_var = tk.DoubleVar(value=0.40)
+        self.hop_var = tk.DoubleVar(value=0.30)
         self.passthrough_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar(value="Sẵn sàng — Chọn Mic + Model rồi bấm BẬT GIỌNG AI")
 
@@ -266,7 +266,7 @@ class VoiceChangerApp:
             tune_frame, from_=0.20, to=0.80, variable=self.hop_var, orient="horizontal",
             command=lambda _v: self.hop_val.config(text=f"{self.hop_var.get():.2f}s")
         ).grid(row=3, column=1, sticky="ew", padx=12, pady=4)
-        self.hop_val = ttk.Label(tune_frame, text="0.40s", width=7, anchor="e")
+        self.hop_val = ttk.Label(tune_frame, text="0.30s", width=7, anchor="e")
         self.hop_val.grid(row=3, column=2, sticky="e")
 
         ttk.Checkbutton(
@@ -426,7 +426,7 @@ class VoiceChangerApp:
                     self.loaded_model_key = model_key
 
                 hop_samples = max(BLOCK_SIZE, int(STREAM_SR * self.hop_var.get()))
-                context_samples = int(STREAM_SR * 0.80)
+                context_samples = int(STREAM_SR * 0.55)
                 crossfade_samples = min(hop_samples // 3, int(STREAM_SR * 0.06))
 
                 # Warm up GPU
@@ -437,9 +437,6 @@ class VoiceChangerApp:
                     self.in_queue.get_nowait()
                 with self.out_lock:
                     self.out_buffer = np.zeros(0, dtype=np.float32)
-
-                prebuffer_samples = hop_samples // 2
-                need_prebuffer = True
 
                 in_info = sd.query_devices(mic_id)
                 out_info = sd.query_devices(out_id)
@@ -470,7 +467,7 @@ class VoiceChangerApp:
                             self.current_rms = rms
 
                             if rms >= self.threshold_var.get():
-                                hangover = 3
+                                hangover = 1
                             elif hangover > 0:
                                 hangover -= 1
 
@@ -495,7 +492,7 @@ class VoiceChangerApp:
 
                             with self.out_lock:
                                 self.out_buffer = np.concatenate([self.out_buffer, out_hop])
-                                max_buf = hop_samples * 3
+                                max_buf = int(hop_samples * 1.5)
                                 if len(self.out_buffer) > max_buf:
                                     self.out_buffer = self.out_buffer[-max_buf:]
 
@@ -542,19 +539,17 @@ class VoiceChangerApp:
                     o_ch = min(2, int(sd.query_devices(out_id)["max_output_channels"]))
 
                     def _out_cb(outdata, frames, time_info, status) -> None:
-                        nonlocal need_prebuffer
                         if status:
                             self._log(f"Out warning: {status}")
                         with self.out_lock:
-                            if need_prebuffer and len(self.out_buffer) >= prebuffer_samples:
-                                need_prebuffer = False
-                            if not need_prebuffer and len(self.out_buffer) >= frames:
+                            if len(self.out_buffer) >= frames:
                                 mono_out = self.out_buffer[:frames]
                                 self.out_buffer = self.out_buffer[frames:]
                             else:
-                                if len(self.out_buffer) == 0:
-                                    need_prebuffer = True
                                 mono_out = np.zeros(frames, dtype=np.float32)
+                                if len(self.out_buffer) > 0:
+                                    mono_out[: len(self.out_buffer)] = self.out_buffer
+                                    self.out_buffer = np.zeros(0, dtype=np.float32)
                         for ch in range(o_ch):
                             outdata[:, ch] = mono_out
 

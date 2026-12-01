@@ -259,8 +259,6 @@ def run_realtime(args: argparse.Namespace) -> None:
     out_buffer = np.zeros(0, dtype=np.float32)
     out_lock = threading.Lock()
     stop_event = threading.Event()
-    prebuffer_samples = hop_samples // 2
-    need_prebuffer = True
 
     def worker() -> None:
         nonlocal out_buffer
@@ -285,7 +283,7 @@ def run_realtime(args: argparse.Namespace) -> None:
 
                 rms = chunk_peak_rms(new_hop)
                 if rms >= args.threshold:
-                    hangover = 3
+                    hangover = 1
                 elif hangover > 0:
                     hangover -= 1
 
@@ -301,12 +299,12 @@ def run_realtime(args: argparse.Namespace) -> None:
 
                 with out_lock:
                     out_buffer = np.concatenate([out_buffer, out_hop])
-                    max_buf = hop_samples * 3
+                    max_buf = int(hop_samples * 1.5)
                     if len(out_buffer) > max_buf:
                         out_buffer = out_buffer[-max_buf:]
 
     def audio_callback(indata, outdata, frames, time_info, status):
-        nonlocal out_buffer, need_prebuffer
+        nonlocal out_buffer
         if status:
             print("Canh bao:", status)
         mono_in = indata[:, 0].copy()
@@ -316,16 +314,14 @@ def run_realtime(args: argparse.Namespace) -> None:
             pass
 
         with out_lock:
-            if need_prebuffer:
-                if len(out_buffer) >= prebuffer_samples:
-                    need_prebuffer = False
-            if not need_prebuffer and len(out_buffer) >= frames:
+            if len(out_buffer) >= frames:
                 mono_out = out_buffer[:frames]
                 out_buffer = out_buffer[frames:]
             else:
-                if len(out_buffer) == 0:
-                    need_prebuffer = True
                 mono_out = np.zeros(frames, dtype=np.float32)
+                if len(out_buffer) > 0:
+                    mono_out[: len(out_buffer)] = out_buffer
+                    out_buffer = np.zeros(0, dtype=np.float32)
 
         outdata[:, 0] = mono_out
         outdata[:, 1] = mono_out
@@ -367,8 +363,8 @@ def main() -> None:
     parser.add_argument("--index-rate", type=float, default=0.5)
     parser.add_argument("--mic", type=int, default=DEFAULT_MIC_ID)
     parser.add_argument("--cable", type=int, default=DEFAULT_CABLE_ID)
-    parser.add_argument("--hop-sec", type=float, default=0.40, help="Do dai moi doan xu ly (giay)")
-    parser.add_argument("--context-sec", type=float, default=0.80, help="Ngu canh qua khu giu lai (giay)")
+    parser.add_argument("--hop-sec", type=float, default=0.30, help="Do dai moi doan xu ly (giay)")
+    parser.add_argument("--context-sec", type=float, default=0.55, help="Ngu canh qua khu giu lai (giay)")
     parser.add_argument("--crossfade-sec", type=float, default=0.06, help="Do dai crossfade (giay)")
     parser.add_argument("--threshold", type=float, default=0.002, help="Nguong noise gate (RMS)")
     args = parser.parse_args()

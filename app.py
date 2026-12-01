@@ -425,7 +425,7 @@ class VoiceChangerApp:
                     self.loaded_model_key = model_key
 
                 hop_samples = max(BLOCK_SIZE, int(STREAM_SR * self.hop_var.get()))
-                context_samples = int(STREAM_SR * 1.00)
+                context_samples = int(STREAM_SR * 0.80)
                 crossfade_samples = min(hop_samples // 3, int(STREAM_SR * 0.06))
 
                 # Warm up GPU

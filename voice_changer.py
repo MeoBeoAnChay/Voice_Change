@@ -5,12 +5,44 @@ import os
 import queue
 import threading
 import time
+import faiss
 import numpy as np
 import sounddevice as sd
 from scipy.signal import resample_poly
 
 from rvc_python.infer import RVCInference
 from rvc_python.modules.vc.utils import load_hubert
+
+
+class _CachedFaissIndex:
+    """Proxy around a FAISS index that caches reconstruct_n in RAM across chunks."""
+
+    def __init__(self, index: faiss.Index) -> None:
+        self._index = index
+        self.ntotal = index.ntotal
+        self._big_npy = index.reconstruct_n(0, index.ntotal)
+
+    def reconstruct_n(self, first: int, n: int) -> np.ndarray:
+        if first == 0 and n == self.ntotal:
+            return self._big_npy
+        return self._index.reconstruct_n(first, n)
+
+    def search(self, x: np.ndarray, k: int):
+        return self._index.search(x, k)
+
+
+_FAISS_CACHE: dict[str, _CachedFaissIndex] = {}
+_ORIG_FAISS_READ_INDEX = faiss.read_index
+
+
+def _cached_faiss_read_index(path: str):
+    norm = os.path.abspath(path)
+    if norm not in _FAISS_CACHE:
+        _FAISS_CACHE[norm] = _CachedFaissIndex(_ORIG_FAISS_READ_INDEX(path))
+    return _FAISS_CACHE[norm]
+
+
+faiss.read_index = _cached_faiss_read_index
 
 
 DEFAULT_MIC_ID = 31      # Microphone Array (Realtek(R) Audio) - WASAPI
@@ -316,7 +348,7 @@ def main() -> None:
     parser.add_argument("--mic", type=int, default=DEFAULT_MIC_ID)
     parser.add_argument("--cable", type=int, default=DEFAULT_CABLE_ID)
     parser.add_argument("--hop-sec", type=float, default=0.40, help="Do dai moi doan xu ly (giay)")
-    parser.add_argument("--context-sec", type=float, default=1.00, help="Ngu canh qua khu giu lai (giay)")
+    parser.add_argument("--context-sec", type=float, default=0.80, help="Ngu canh qua khu giu lai (giay)")
     parser.add_argument("--crossfade-sec", type=float, default=0.06, help="Do dai crossfade (giay)")
     parser.add_argument("--threshold", type=float, default=0.002, help="Nguong noise gate (RMS)")
     args = parser.parse_args()

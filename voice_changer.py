@@ -20,22 +20,40 @@ HUBERT_SR = 16000
 BLOCK_SIZE = 1024
 
 
+def find_matching_index(pth_path: str) -> str:
+    """Find the .index file matching pth_path by stem prefix in the same folder."""
+    folder = os.path.dirname(pth_path)
+    indices = sorted(glob.glob(os.path.join(folder, "*.index")))
+    if not indices:
+        return ""
+    pth_stem = os.path.splitext(os.path.basename(pth_path))[0].lower()
+    # Prefer longest matching prefix (e.g. 'vothimytan' matches 'VoThiMyTan.index')
+    best_idx = ""
+    best_score = 0
+    for idx_path in indices:
+        idx_stem = os.path.splitext(os.path.basename(idx_path))[0].lower()
+        prefix_len = len(os.path.commonprefix([pth_stem, idx_stem]))
+        if prefix_len > best_score:
+            best_score = prefix_len
+            best_idx = idx_path
+    if best_score >= 3:
+        return best_idx
+    pths_in_dir = glob.glob(os.path.join(folder, "*.pth"))
+    return indices[0] if len(pths_in_dir) == 1 else ""
+
+
 def find_voice_model(models_dir: str, model_arg: str | None) -> tuple[str | None, str]:
-    """Find a .pth model file and optional .index file."""
+    """Find a .pth model file and its matching .index file."""
     if model_arg:
         if not os.path.isfile(model_arg):
             raise FileNotFoundError(f"Khong tim thay file model: {model_arg}")
-        model_dir = os.path.dirname(model_arg)
-        idx_files = glob.glob(os.path.join(model_dir, "*.index"))
-        return model_arg, idx_files[0] if idx_files else ""
+        return model_arg, find_matching_index(model_arg)
 
-    pth_files = glob.glob(os.path.join(models_dir, "**", "*.pth"), recursive=True)
+    pth_files = sorted(glob.glob(os.path.join(models_dir, "**", "*.pth"), recursive=True))
     if not pth_files:
         return None, ""
     pth_path = pth_files[0]
-    model_dir = os.path.dirname(pth_path)
-    idx_files = glob.glob(os.path.join(model_dir, "*.index"))
-    return pth_path, idx_files[0] if idx_files else ""
+    return pth_path, find_matching_index(pth_path)
 
 
 def sola_crossfade(
@@ -298,7 +316,7 @@ def main() -> None:
     parser.add_argument("--mic", type=int, default=DEFAULT_MIC_ID)
     parser.add_argument("--cable", type=int, default=DEFAULT_CABLE_ID)
     parser.add_argument("--hop-sec", type=float, default=0.40, help="Do dai moi doan xu ly (giay)")
-    parser.add_argument("--context-sec", type=float, default=0.80, help="Ngu canh qua khu giu lai (giay)")
+    parser.add_argument("--context-sec", type=float, default=1.00, help="Ngu canh qua khu giu lai (giay)")
     parser.add_argument("--crossfade-sec", type=float, default=0.06, help="Do dai crossfade (giay)")
     parser.add_argument("--threshold", type=float, default=0.002, help="Nguong noise gate (RMS)")
     args = parser.parse_args()

@@ -13,6 +13,7 @@ from voice_changer import (
     BLOCK_SIZE,
     STREAM_SR,
     RealtimeRVC,
+    find_matching_index,
     sola_crossfade,
 )
 
@@ -92,13 +93,6 @@ def scan_models(models_dir: str = "models") -> list[str]:
     if not os.path.isdir(models_dir):
         return []
     return sorted(glob.glob(os.path.join(models_dir, "**", "*.pth"), recursive=True))
-
-
-def find_matching_index(pth_path: str) -> str:
-    """Find a matching .index file in the same directory as pth_path."""
-    folder = os.path.dirname(pth_path)
-    indices = glob.glob(os.path.join(folder, "*.index"))
-    return indices[0] if indices else ""
 
 
 class VoiceChangerApp:
@@ -431,7 +425,7 @@ class VoiceChangerApp:
                     self.loaded_model_key = model_key
 
                 hop_samples = max(BLOCK_SIZE, int(STREAM_SR * self.hop_var.get()))
-                context_samples = int(STREAM_SR * 0.80)
+                context_samples = int(STREAM_SR * 1.00)
                 crossfade_samples = min(hop_samples // 3, int(STREAM_SR * 0.06))
 
                 # Warm up GPU

@@ -93,7 +93,7 @@ def find_voice_model(models_dir: str, model_arg: str | None) -> tuple[str | None
             raise FileNotFoundError(f"Khong tim thay file model: {model_arg}")
         return model_arg, find_matching_index(model_arg)
 
-    pth_files = sorted(glob.glob(os.path.join(models_dir, "**", "*.pth"), recursive=True))
+    pth_files = sorted(glob.glob(os.path.join(models_dir, "**", "*.pth"), recursive=True), key=lambda p: p.lower())
     if not pth_files:
         return None, ""
     pth_path = pth_files[0]

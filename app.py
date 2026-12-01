@@ -90,10 +90,10 @@ def pick_best_output(outputs: list[tuple[int, str]]) -> str:
 
 
 def scan_models(models_dir: str = "models") -> list[str]:
-    """Return all .pth files inside models_dir."""
+    """Return all .pth files inside models_dir (case-insensitive sort)."""
     if not os.path.isdir(models_dir):
         return []
-    return sorted(glob.glob(os.path.join(models_dir, "**", "*.pth"), recursive=True))
+    return sorted(glob.glob(os.path.join(models_dir, "**", "*.pth"), recursive=True), key=lambda p: p.lower())
 
 
 class VoiceChangerApp:

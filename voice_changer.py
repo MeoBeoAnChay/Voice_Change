@@ -197,26 +197,27 @@ class RealtimeRVC:
 
         times = [0, 0, 0]
         # Pass resample_sr=0 so pipeline.py skips slow librosa.resample
-        audio_int16 = self.vc.pipeline.pipeline(
-            self.vc.hubert_model,
-            self.vc.net_g,
-            0,
-            audio_16k,
-            "",
-            times,
-            self.pitch,
-            self.f0_method,
-            self.index_path,
-            self.index_rate,
-            self.vc.if_f0,
-            3,
-            self.vc.tgt_sr,
-            0,
-            self.rms_mix_rate,
-            self.vc.version,
-            self.protect,
-            "",
-        )
+        with torch.inference_mode():
+            audio_int16 = self.vc.pipeline.pipeline(
+                self.vc.hubert_model,
+                self.vc.net_g,
+                0,
+                audio_16k,
+                "",
+                times,
+                self.pitch,
+                self.f0_method,
+                self.index_path,
+                self.index_rate,
+                self.vc.if_f0,
+                3,
+                self.vc.tgt_sr,
+                0,
+                self.rms_mix_rate,
+                self.vc.version,
+                self.protect,
+                "",
+            )
         out = audio_int16.astype(np.float32) / 32768.0
         if self._up != self._down:
             out = resample_poly(out, self._up, self._down).astype(np.float32)
@@ -274,6 +275,8 @@ def run_realtime(args: argparse.Namespace) -> None:
                 continue
 
             pending = np.concatenate([pending, block])
+            if len(pending) > hop_samples * 2:
+                pending = pending[-hop_samples:]
             while len(pending) >= hop_samples:
                 new_hop = pending[:hop_samples]
                 pending = pending[hop_samples:]
@@ -363,7 +366,7 @@ def main() -> None:
     parser.add_argument("--index-rate", type=float, default=0.5)
     parser.add_argument("--mic", type=int, default=DEFAULT_MIC_ID)
     parser.add_argument("--cable", type=int, default=DEFAULT_CABLE_ID)
-    parser.add_argument("--hop-sec", type=float, default=0.30, help="Do dai moi doan xu ly (giay)")
+    parser.add_argument("--hop-sec", type=float, default=0.25, help="Do dai moi doan xu ly (giay)")
     parser.add_argument("--context-sec", type=float, default=0.55, help="Ngu canh qua khu giu lai (giay)")
     parser.add_argument("--crossfade-sec", type=float, default=0.06, help="Do dai crossfade (giay)")
     parser.add_argument("--threshold", type=float, default=0.002, help="Nguong noise gate (RMS)")

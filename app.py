@@ -132,7 +132,7 @@ class VoiceChangerApp:
         self.pitch_var = tk.IntVar(value=12)
         self.index_rate_var = tk.DoubleVar(value=0.50)
         self.threshold_var = tk.DoubleVar(value=0.002)
-        self.hop_var = tk.DoubleVar(value=0.30)
+        self.hop_var = tk.DoubleVar(value=0.25)
         self.passthrough_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar(value="Sẵn sàng — Chọn Mic + Model rồi bấm BẬT GIỌNG AI")
 
@@ -266,7 +266,7 @@ class VoiceChangerApp:
             tune_frame, from_=0.20, to=0.80, variable=self.hop_var, orient="horizontal",
             command=lambda _v: self.hop_val.config(text=f"{self.hop_var.get():.2f}s")
         ).grid(row=3, column=1, sticky="ew", padx=12, pady=4)
-        self.hop_val = ttk.Label(tune_frame, text="0.30s", width=7, anchor="e")
+        self.hop_val = ttk.Label(tune_frame, text="0.25s", width=7, anchor="e")
         self.hop_val.grid(row=3, column=2, sticky="e")
 
         ttk.Checkbutton(
@@ -456,6 +456,8 @@ class VoiceChangerApp:
                             continue
 
                         pending = np.concatenate([pending, block])
+                        if len(pending) > hop_samples * 2:
+                            pending = pending[-hop_samples:]
                         while len(pending) >= hop_samples:
                             new_hop = pending[:hop_samples]
                             pending = pending[hop_samples:]

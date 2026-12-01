@@ -12,6 +12,7 @@ import sounddevice as sd
 from voice_changer import (
     BLOCK_SIZE,
     STREAM_SR,
+    AudioRingBuffer,
     RealtimeRVC,
     chunk_peak_rms,
     find_matching_index,
@@ -118,8 +119,7 @@ class VoiceChangerApp:
 
         self.in_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=32)
         self.log_queue: queue.Queue[str] = queue.Queue()
-        self.out_buffer = np.zeros(0, dtype=np.float32)
-        self.out_lock = threading.Lock()
+        self.out_ring = AudioRingBuffer(max_samples=STREAM_SR * 2)
         self.current_rms = 0.0
 
         # Tk Variables
@@ -128,7 +128,7 @@ class VoiceChangerApp:
         self.model_var = tk.StringVar()
         self.version_var = tk.StringVar(value="v2")
         self.device_var = tk.StringVar(value="cuda:0")
-        self.f0_var = tk.StringVar(value="rmvpe")
+        self.f0_var = tk.StringVar(value="pm")
         self.pitch_var = tk.IntVar(value=12)
         self.index_rate_var = tk.DoubleVar(value=0.50)
         self.threshold_var = tk.DoubleVar(value=0.002)
@@ -435,8 +435,7 @@ class VoiceChangerApp:
                 self.stop_event.clear()
                 while not self.in_queue.empty():
                     self.in_queue.get_nowait()
-                with self.out_lock:
-                    self.out_buffer = np.zeros(0, dtype=np.float32)
+                self.out_ring = AudioRingBuffer(max_samples=hop_samples * 4)
 
                 in_info = sd.query_devices(mic_id)
                 out_info = sd.query_devices(out_id)
@@ -492,11 +491,7 @@ class VoiceChangerApp:
                                     prev_tail, converted, hop_samples, crossfade_samples
                                 )
 
-                            with self.out_lock:
-                                self.out_buffer = np.concatenate([self.out_buffer, out_hop])
-                                max_buf = hop_samples * 4
-                                if len(self.out_buffer) > max_buf:
-                                    self.out_buffer = self.out_buffer[-max_buf:]
+                            self.out_ring.push(out_hop)
 
                 def in_callback(indata, frames, time_info, status) -> None:
                     if status:
@@ -543,15 +538,7 @@ class VoiceChangerApp:
                     def _out_cb(outdata, frames, time_info, status) -> None:
                         if status:
                             self._log(f"Out warning: {status}")
-                        with self.out_lock:
-                            if len(self.out_buffer) >= frames:
-                                mono_out = self.out_buffer[:frames]
-                                self.out_buffer = self.out_buffer[frames:]
-                            else:
-                                mono_out = np.zeros(frames, dtype=np.float32)
-                                if len(self.out_buffer) > 0:
-                                    mono_out[: len(self.out_buffer)] = self.out_buffer
-                                    self.out_buffer = np.zeros(0, dtype=np.float32)
+                        mono_out = self.out_ring.pop(frames)
                         for ch in range(o_ch):
                             outdata[:, ch] = mono_out
 

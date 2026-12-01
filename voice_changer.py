@@ -1,4 +1,5 @@
 import argparse
+from collections import deque
 import glob
 import math
 import os
@@ -105,7 +106,7 @@ def sola_crossfade(
     converted: np.ndarray,
     hop_samples: int,
     crossfade_samples: int,
-    search_samples: int = 480,
+    search_samples: int = 240,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Phase-aligned SOLA overlap-add with cosine-squared window to eliminate boundary clicks."""
     tail_needed = hop_samples + crossfade_samples + search_samples
@@ -148,6 +149,51 @@ def sola_crossfade(
 
     new_tail = segment[-crossfade_samples:].copy()
     return segment, new_tail
+
+
+class AudioRingBuffer:
+    """Zero-reallocation chunked FIFO buffer for real-time audio callbacks."""
+
+    def __init__(self, max_samples: int) -> None:
+        self._chunks: deque[np.ndarray] = deque()
+        self._offset = 0
+        self._size = 0
+        self._max_samples = max_samples
+        self._lock = threading.Lock()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._chunks.clear()
+            self._offset = 0
+            self._size = 0
+
+    def push(self, data: np.ndarray) -> None:
+        if len(data) == 0:
+            return
+        with self._lock:
+            self._chunks.append(data)
+            self._size += len(data)
+            while self._size > self._max_samples and len(self._chunks) > 1:
+                head = self._chunks.popleft()
+                self._size -= len(head) - self._offset
+                self._offset = 0
+
+    def pop(self, frames: int) -> np.ndarray:
+        out = np.zeros(frames, dtype=np.float32)
+        pos = 0
+        with self._lock:
+            while pos < frames and self._chunks:
+                head = self._chunks[0]
+                avail = len(head) - self._offset
+                take = min(avail, frames - pos)
+                out[pos : pos + take] = head[self._offset : self._offset + take]
+                pos += take
+                self._offset += take
+                self._size -= take
+                if self._offset >= len(head):
+                    self._chunks.popleft()
+                    self._offset = 0
+        return out
 
 
 class RealtimeRVC:
@@ -362,7 +408,7 @@ def main() -> None:
     parser.add_argument("--version", default="v2", choices=["v1", "v2"], help="Phien ban model RVC")
     parser.add_argument("--device", default="cuda:0", help="Thiet bi suy luan (vd: cuda:0 hoac cpu:0)")
     parser.add_argument("--pitch", type=int, default=12, help="Tang/giam cao do (semitones, vd +12 cho giong nu)")
-    parser.add_argument("--f0-method", default="rmvpe", choices=["rmvpe", "pm", "harvest", "crepe"])
+    parser.add_argument("--f0-method", default="pm", choices=["pm", "rmvpe", "harvest", "crepe"])
     parser.add_argument("--index-rate", type=float, default=0.5)
     parser.add_argument("--mic", type=int, default=DEFAULT_MIC_ID)
     parser.add_argument("--cable", type=int, default=DEFAULT_CABLE_ID)

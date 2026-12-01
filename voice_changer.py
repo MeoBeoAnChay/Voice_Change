@@ -62,7 +62,7 @@ DEFAULT_MIC_ID = 31      # Microphone Array (Realtek(R) Audio) - WASAPI
 DEFAULT_CABLE_ID = 24    # CABLE Input (VB-Audio Virtual Cable) - WASAPI
 STREAM_SR = 48000
 HUBERT_SR = 16000
-BLOCK_SIZE = 2048
+BLOCK_SIZE = 1024
 
 
 def find_matching_index(pth_path: str) -> str:
@@ -410,11 +410,11 @@ def main() -> None:
     parser.add_argument("--device", default="cuda:0", help="Thiet bi suy luan (vd: cuda:0 hoac cpu:0)")
     parser.add_argument("--pitch", type=int, default=12, help="Tang/giam cao do (semitones, vd +12 cho giong nu)")
     parser.add_argument("--f0-method", default="pm", choices=["pm", "rmvpe", "harvest", "crepe"])
-    parser.add_argument("--index-rate", type=float, default=0.5)
+    parser.add_argument("--index-rate", type=float, default=0.0)
     parser.add_argument("--mic", type=int, default=DEFAULT_MIC_ID)
     parser.add_argument("--cable", type=int, default=DEFAULT_CABLE_ID)
-    parser.add_argument("--hop-sec", type=float, default=0.40, help="Do dai moi doan xu ly (giay)")
-    parser.add_argument("--context-sec", type=float, default=0.60, help="Ngu canh qua khu giu lai (giay)")
+    parser.add_argument("--hop-sec", type=float, default=0.22, help="Do dai moi doan xu ly (giay)")
+    parser.add_argument("--context-sec", type=float, default=0.45, help="Ngu canh qua khu giu lai (giay)")
     parser.add_argument("--crossfade-sec", type=float, default=0.06, help="Do dai crossfade (giay)")
     parser.add_argument("--threshold", type=float, default=0.002, help="Nguong noise gate (RMS)")
     args = parser.parse_args()

@@ -130,13 +130,13 @@ class VoiceChangerApp:
         self.device_var = tk.StringVar(value="cuda:0")
         self.f0_var = tk.StringVar(value="pm")
         self.pitch_var = tk.IntVar(value=12)
-        self.index_rate_var = tk.DoubleVar(value=0.25)
+        self.index_rate_var = tk.DoubleVar(value=0.00)
         self.threshold_var = tk.DoubleVar(value=0.002)
-        self.hop_var = tk.DoubleVar(value=0.40)
+        self.hop_var = tk.DoubleVar(value=0.22)
         self.passthrough_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar(value="Sẵn sàng — Chọn Mic + Model rồi bấm BẬT GIỌNG AI")
         self.last_infer_ms = 0.0
-        self.current_hop_ms = 400.0
+        self.current_hop_ms = 220.0
 
         self.input_map: dict[str, int] = {}
         self.output_map: dict[str, int] = {}
@@ -250,7 +250,7 @@ class VoiceChangerApp:
             tune_frame, from_=0.0, to=1.0, variable=self.index_rate_var, orient="horizontal",
             command=lambda _v: self._update_live_params()
         ).grid(row=1, column=1, sticky="ew", padx=12, pady=4)
-        self.idx_val = ttk.Label(tune_frame, text="0.25", width=7, anchor="e")
+        self.idx_val = ttk.Label(tune_frame, text="0.00", width=7, anchor="e")
         self.idx_val.grid(row=1, column=2, sticky="e")
 
         # Noise Gate
@@ -265,10 +265,10 @@ class VoiceChangerApp:
         # Hop Sec
         ttk.Label(tune_frame, text="Độ trễ / Nhịp (Hop):").grid(row=3, column=0, sticky="w", pady=4)
         ttk.Scale(
-            tune_frame, from_=0.20, to=0.80, variable=self.hop_var, orient="horizontal",
+            tune_frame, from_=0.16, to=0.60, variable=self.hop_var, orient="horizontal",
             command=lambda _v: self.hop_val.config(text=f"{self.hop_var.get():.2f}s")
         ).grid(row=3, column=1, sticky="ew", padx=12, pady=4)
-        self.hop_val = ttk.Label(tune_frame, text="0.40s", width=7, anchor="e")
+        self.hop_val = ttk.Label(tune_frame, text="0.22s", width=7, anchor="e")
         self.hop_val.grid(row=3, column=2, sticky="e")
 
         ttk.Checkbutton(
@@ -435,7 +435,7 @@ class VoiceChangerApp:
                 hop_samples = max(BLOCK_SIZE, int(STREAM_SR * self.hop_var.get()))
                 self.current_hop_ms = (hop_samples / STREAM_SR) * 1000.0
                 self.last_infer_ms = 0.0
-                context_samples = int(STREAM_SR * 0.60)
+                context_samples = int(STREAM_SR * 0.45)
                 crossfade_samples = min(hop_samples // 3, int(STREAM_SR * 0.06))
 
                 # Warm up GPU
